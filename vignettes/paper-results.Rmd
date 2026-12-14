@@ -9,9 +9,8 @@ vignette: >
 
 ```{r setup, include = FALSE}
 knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
-# The designs below take about half an hour to compute on two cores. They are computed when the environment
-# variable SPARSEIBD_PAPER is "true"; otherwise the results of that computation, saved with the package, are
-# shown.
+# The designs below are computed, in parallel, when the environment variable SPARSEIBD_PAPER is "true";
+# otherwise the results of that computation, saved with the package, are shown.
 full <- identical(Sys.getenv("SPARSEIBD_PAPER"), "true")
 saved <- if (!full) readRDS(system.file("extdata", "paper_results.rds", package = "sparseIBD"))
 ```
@@ -58,25 +57,26 @@ round(example_V, 3)
 
 ## Equal replicates and block sizes
 
-Treatments with two replicates in blocks of four, at five sizes, six designs at
-each size. Each design is planned with `ibd_plan()` and compared with the lower
+Treatments with two replicates in blocks of four, at five sizes, 50 designs at
+each size. Each design is planned from one start with `ibd_plan()` and compared with the lower
 bound and with a random design with the same replicates and block sizes in which
 no two treatments share more than one block (`repeated_pairs = FALSE`). The
 last two columns give the bound of Dean and Lewis (1984, pp. 279–280), computed
 from Conniffe and Stone's bound for the dual design.
 
 ```{r equal, eval = full}
-Ns <- c(40, 80, 160, 320, 640); reps <- 6
-equal <- do.call(rbind, lapply(Ns, function(N) {
-  b <- ibd_bound(rep(2, N), block_size = rep(4, N / 2))
-  do.call(rbind, lapply(seq_len(reps), function(k) {
-    p <- ibd_plan(treatments = N, blocks = N / 2, block_size = 4, seed = 20261211 + 1000 * N + k, bound = FALSE)
-    r <- ibd_random(treatments = N, blocks = N / 2, block_size = 4, repeated_pairs = FALSE,
-                    seed = 30261211 + 1000 * N + k, bound = FALSE)
-    data.frame(N = N, rep = k, random_V = ibd_criterion(r)$V, planned_V = ibd_criterion(p)$V,
-               bound_V = b$bound_V, truncation = b$truncation)
-  }))
-}))
+Ns <- c(40, 80, 160, 320, 640); reps <- 50
+bounds <- setNames(lapply(Ns, function(N) ibd_bound(rep(2, N), block_size = rep(4, N / 2))), Ns)
+grid <- expand.grid(k = seq_len(reps), N = Ns)
+equal <- do.call(rbind, future.apply::future_lapply(seq_len(nrow(grid)), function(g) {
+  N <- grid$N[g]; k <- grid$k[g]; b <- bounds[[as.character(N)]]
+  p <- ibd_plan(treatments = N, blocks = N / 2, block_size = 4, starts = 1, seed = 20261211 + 1000 * N + k,
+                bound = FALSE)
+  r <- ibd_random(treatments = N, blocks = N / 2, block_size = 4, repeated_pairs = FALSE,
+                  seed = 30261211 + 1000 * N + k, bound = FALSE)
+  data.frame(N = N, rep = k, random_V = ibd_criterion(r)$V, planned_V = ibd_criterion(p)$V,
+             bound_V = b$bound_V, truncation = b$truncation)
+}, future.seed = TRUE))
 ```
 
 ```{r equal-saved, include = FALSE, eval = !full}
@@ -136,16 +136,19 @@ proposals <- c(`40` = 20000, `160` = 30000, `640` = 30000)
 ```
 
 ```{r unequal, eval = full}
-unequal <- do.call(rbind, lapply(c(40, 160, 640), function(N) {
-  cp <- composition(N)
-  do.call(rbind, lapply(seq_len(nrow(settings)), function(k) {
-    rho <- settings$rho[k]; zeta <- settings$zeta[k]
-    p <- ibd_plan(treatments = N, block_size = cp$block_size, replicates = cp$replicates, rho = rho, zeta = zeta,
-                  starts = 3, proposals = proposals[[as.character(N)]], seed = 20261214 + N + k)
-    data.frame(N = N, rho = rho, zeta = zeta, planned_V = ibd_criterion(p)$V, bound_V = p$bound$bound_V,
-               truncation = p$bound$truncation, method = p$bound$method)
-  }))
-}))
+ugrid <- expand.grid(k = seq_len(nrow(settings)), N = c(40, 160, 640))
+ubounds <- lapply(seq_len(nrow(ugrid)), function(g) {
+  cp <- composition(ugrid$N[g]); k <- ugrid$k[g]
+  ibd_bound(cp$replicates, block_size = cp$block_size, rho = settings$rho[k], zeta = settings$zeta[k])
+})
+unequal <- do.call(rbind, future.apply::future_lapply(seq_len(nrow(ugrid)), function(g) {
+  N <- ugrid$N[g]; k <- ugrid$k[g]; cp <- composition(N); b <- ubounds[[g]]
+  rho <- settings$rho[k]; zeta <- settings$zeta[k]
+  p <- ibd_plan(treatments = N, block_size = cp$block_size, replicates = cp$replicates, rho = rho, zeta = zeta,
+                starts = 3, proposals = proposals[[as.character(N)]], seed = 20261214 + N + k, bound = FALSE)
+  data.frame(N = N, rho = rho, zeta = zeta, planned_V = ibd_criterion(p)$V, bound_V = b$bound_V,
+             truncation = b$truncation, method = b$method)
+}, future.seed = TRUE))
 ```
 
 ```{r unequal-saved, include = FALSE, eval = !full}
@@ -190,8 +193,8 @@ placement
 
 ## Chains of blocks of size two
 
-A core design of 240 treatments with two replicates in 80 blocks of six, with no
-two treatments sharing more than one block, is drawn at random. Then 120 blocks of size two are inserted into it: the first `s`
+Twenty core designs of 240 treatments with two replicates in 80 blocks of six, with no
+two treatments sharing more than one block, are drawn at random. Then 120 blocks of size two are inserted into each: the first `s`
 treatments of the core are each replaced by a chain, 120 blocks in all, giving 360
 treatments in 200 blocks. With `s = 120` every chain has one block of size two;
 with `s = 1` there is a single chain of 120. The chain bound is reported by
@@ -214,13 +217,15 @@ with_chains <- function(core, s, inserted = 120) {
 ```
 
 ```{r chains, eval = full}
-core <- ibd_random(treatments = 240, blocks = 80, block_size = 6, replicates = 2, repeated_pairs = FALSE,
-                   seed = 20612, bound = FALSE)
-chains <- do.call(rbind, lapply(c(120, 60, 30, 15, 10, 6, 3, 2, 1), function(s) {
-  d <- with_chains(core, s); sm <- summary(d)
-  data.frame(chains = s, longest = max(sm$chains$treatments), rho = c(0, 0.5, 2),
-             V = ibd_criterion(d, rho = c(0, 0.5, 2))$V, chain_bound_V = 2 * sm$chain_bound / (sm$treatments - 1))
-}))
+chains <- do.call(rbind, future.apply::future_lapply(1:20, function(core_no) {
+  core <- ibd_random(treatments = 240, blocks = 80, block_size = 6, replicates = 2, repeated_pairs = FALSE,
+                     seed = 20612 + core_no, bound = FALSE)
+  do.call(rbind, lapply(c(120, 60, 30, 15, 10, 6, 3, 2, 1), function(s) {
+    d <- with_chains(core, s); sm <- summary(d)
+    data.frame(core = core_no, chains = s, longest = max(sm$chains$treatments), rho = c(0, 0.5, 2),
+               V = ibd_criterion(d, rho = c(0, 0.5, 2))$V, chain_bound_V = 2 * sm$chain_bound / (sm$treatments - 1))
+  }))
+}, future.seed = TRUE))
 ```
 
 ```{r chains-saved, include = FALSE, eval = !full}
@@ -228,7 +233,9 @@ chains <- saved$chains
 ```
 
 ```{r chains-table}
-chains
+do.call(rbind, lapply(split(chains, list(chains$chains, chains$rho), drop = TRUE), function(z) data.frame(
+  chains = z$chains[1], longest = z$longest[1], rho = z$rho[1], cores = nrow(z), mean_V = mean(z$V),
+  min_V = min(z$V), max_V = max(z$V), chain_bound_V = z$chain_bound_V[1])))
 ```
 
 ```{r chains-figure, fig.width = 6.1, fig.height = 4}
@@ -237,10 +244,11 @@ plot(NA, xlim = range(chains$longest), ylim = range(c(chains$V, chains$chain_bou
      xlab = "Treatments in the longest chain", ylab = "Average variance of a difference")
 cols <- c("#555555", "#225c86", "#a65b24")
 for (i in 1:3) {
-  z <- chains[chains$rho == c(0, 0.5, 2)[i], ]; z <- z[order(z$longest), ]
-  lines(z$longest, z$V, type = "b", col = cols[i], pch = 16, lwd = 1.4)
+  z <- chains[chains$rho == c(0, 0.5, 2)[i], ]; v <- split(z$V, z$longest); len <- as.numeric(names(v))
+  lines(len, vapply(v, mean, 0), type = "b", col = cols[i], pch = 16, lwd = 1.4)
+  segments(len, vapply(v, min, 0), len, vapply(v, max, 0), col = cols[i])              # range over the cores
 }
-z <- chains[chains$rho == 0, ]; z <- z[order(z$longest), ]
+z <- unique(chains[chains$rho == 0, c("longest", "chain_bound_V")]); z <- z[order(z$longest), ]
 lines(z$longest, z$chain_bound_V, lty = 2)
 legend("topleft", c("fixed", "rho = 0.5", "rho = 2", "Chain bound (fixed)"), col = c(cols, "black"),
        lty = c(1, 1, 1, 2), pch = c(16, 16, 16, NA), bty = "n", cex = .79)
@@ -252,7 +260,7 @@ legend("topleft", c("fixed", "rho = 0.5", "rho = 2", "Chain bound (fixed)"), col
 blocks of size `a` and 720/`b` of size `b`). A mixed design puts every treatment in
 one block of each size; it is compared with a random design with the same
 replicates and block sizes. In both, no two treatments share more than one block.
-Twelve pairs of designs for each pair of sizes.
+Fifty pairs of designs for each pair of sizes.
 
 ```{r mixing-setup}
 mixed_design <- function(N, a, b) {
@@ -266,16 +274,15 @@ mixed_design <- function(N, a, b) {
 ```
 
 ```{r mixing, eval = full}
-set.seed(20261212)
 mixing <- do.call(rbind, lapply(list(c(3, 4), c(3, 6), c(3, 8), c(2, 6)), function(ab) {
   a <- ab[1]; b <- ab[2]; N <- 720
-  do.call(rbind, lapply(1:12, function(k) {
+  do.call(rbind, future.apply::future_lapply(1:50, function(k) {
     m <- mixed_design(N, a, b)
     r <- ibd_random(treatments = N, block_size = c(rep(a, N / a), rep(b, N / b)), replicates = 2,
                     repeated_pairs = FALSE, seed = 40261212 + 100 * a + 10 * b + k, bound = FALSE)
     data.frame(a = a, b = b, rep = k, rho = c(0, 0.5, 2),
                V_random = ibd_criterion(r, rho = c(0, 0.5, 2))$V, V_mixed = ibd_criterion(m, rho = c(0, 0.5, 2))$V)
-  }))
+  }, future.seed = 20261212 + 100 * a + 10 * b))
 }))
 ```
 
