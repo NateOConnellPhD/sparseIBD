@@ -1,0 +1,117 @@
+---
+title: "Planning and checking incomplete block designs"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Planning and checking incomplete block designs}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
+```
+
+An incomplete block design allocates treatments to blocks, each block holding
+only some of the treatments, and treatments are compared through the
+observations made within blocks. The package measures a design by the average
+variance of the estimated difference between two treatments, plans designs that
+make it small, and gives a lower bound that no design with the same replicates
+and block sizes can beat. The gap between a design and the bound says how far
+the design can be from the best possible one.
+
+## Planning a design
+
+Say there are 46 treatments and 26 blocks: 20 blocks take four treatments and 6
+take three, which makes 98 observations. Four of the larger blocks might take a
+fifth treatment, but that is not guaranteed. By default the observations are
+spread over the treatments as evenly as possible, here 40 treatments with two
+replicates and 6 with three.
+
+```{r plan}
+library(sparseIBD)
+blocks <- data.frame(block = paste0("B", 1:26),
+                     block_size = rep(c(4, 3), c(20, 6)),
+                     optional = rep(c(1, 0), c(4, 22)))
+d <- ibd_plan(treatments = 46, blocks = blocks, seed = 1)
+d
+```
+
+The guaranteed design is planned on its own, so it is as good as possible if
+none of the optional observations happens. Each optional observation is then
+placed where it lowers the average variance most. `assignments()` returns the
+design as a data frame, one row per observation:
+
+```{r assignments}
+head(assignments(d), 10)
+```
+
+Treatment and block labels can be anything: pass a vector of labels instead of a
+number, or a table whose first column holds the labels. The replicates can also
+be set (`replicates`), pairs can be ruled out (`exclude`), and pairs that must
+be in the design, such as observations already made, can be fixed (`keep`):
+
+```{r constraints}
+d2 <- ibd_plan(treatments = 46, blocks = blocks, seed = 1, bound = FALSE,
+               exclude = data.frame(treatment = c("1", "2"), block = c("B1", "B1")),
+               keep = data.frame(treatment = "3", block = "B1"))
+assignments(d2)[assignments(d2)$block == "B1", ]
+```
+
+## Checking an existing design
+
+An existing design can be read from a data frame with one row per observation
+(naming the treatment and block columns), from a 0/1 matrix with treatments in
+rows and blocks in columns, or from a list giving the treatments in each block.
+
+```{r read}
+existing <- assignments(d)[assignments(d)$status == "planned", 1:2]
+names(existing) <- c("item", "group")
+e <- ibd_design(existing, treatment = "item", block = "group")
+summary(e)
+```
+
+The summary lists the treatments whose differences with the others are
+estimated least precisely, and flags structure that costs precision: pairs of
+treatments that share more than one block, and chains of blocks of size two.
+
+## Improving and extending
+
+`ibd_improve()` swaps treatments between blocks, keeping every treatment's
+replicates and every block's size. Pairs in `keep` stay where they are.
+
+```{r improve}
+r <- ibd_design(list(G1 = c("a", "b", "c"), G2 = c("a", "b", "d"), G3 = c("a", "b", "e"),
+                     G4 = c("c", "d", "f"), G5 = c("e", "f", "c"), G6 = c("d", "e", "f")))
+better <- ibd_improve(r, keep = list(G1 = "a"), seed = 1)
+better
+better$info$changes
+```
+
+`ibd_extend()` finds the best observations to add, for example the treatment a
+block should take if it can take one more:
+
+```{r extend}
+ibd_extend(e, n = 1, blocks = c("B5", "B6"), bound = FALSE)$info$added
+```
+
+## Random block effects
+
+With `rho = 0` (the default) block effects are fixed. A positive `rho`, the ratio
+of the error variance to the block-effect variance, treats them as random; the
+design is then planned for that setting, and `ibd_criterion()` evaluates any
+design at several settings:
+
+```{r random}
+ibd_criterion(e, rho = c(0, 0.5, 2))
+```
+
+## The exact optimum of a small class
+
+For small designs, `ibd_enumerate()` lists every design with the given replicates
+and block sizes, once per relabelling class, and returns the best:
+
+```{r enumerate}
+x <- ibd_enumerate(replicates = rep(2, 12), block_size = rep(3, 8))
+x$count
+x$best
+```

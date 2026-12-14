@@ -1,0 +1,38 @@
+Package: sparseIBD
+Type: Package
+Title: Efficiency and Optimality of Sparse Incomplete Block Designs
+Version: 0.1.0
+Authors@R: person("Nathaniel", "O'Connell", role = c("aut", "cre"),
+    email = "Nathaniel.oconnell@wfusm.edu")
+Description: Plans, checks and improves incomplete block designs, in which each
+    block holds only some of the treatments and treatments may have unequal
+    replicates and blocks unequal sizes. A design is measured by the average
+    variance of the estimated difference between two treatments, with fixed or
+    random block effects. The package plans designs from the numbers of
+    treatments and blocks and the block sizes, with optional observations,
+    excluded pairs and pairs to keep; reads existing designs from data frames,
+    matrices or lists; improves them and finds the best observations to add;
+    computes a lower bound that holds for every design with the same replicates
+    and block sizes, so that any design can be compared with the best possible
+    one; and finds exact optima of small classes by exhaustive enumeration.
+License: GPL (>= 2)
+Encoding: UTF-8
+Depends: R (>= 4.1.0)
+Imports:
+    Rcpp,
+    Matrix,
+    igraph,
+    Rglpk,
+    ECOSolveR,
+    future.apply,
+    stats,
+    utils
+Suggests:
+    testthat (>= 3.0.0),
+    knitr,
+    rmarkdown,
+    future
+LinkingTo: Rcpp
+VignetteBuilder: knitr
+Config/testthat/edition: 3
+RoxygenNote: 7.3.1

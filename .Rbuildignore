@@ -1,0 +1,5 @@
+^tools$
+^.*\.Rproj$
+^\.Rproj\.user$
+^\.git$
+^\.gitignore$
