@@ -31,6 +31,31 @@ library(sparseIBD)
 future::plan(future::multisession)
 ```
 
+```{r figure-helpers}
+cols <- c("#555555", "#225c86", "#a65b24")
+# Range bars, drawn only where they are wider than the plotting symbols
+range_bars <- function(x, lo, hi, col) {
+  keep <- abs(grconvertY(hi, "user", "inches") - grconvertY(lo, "user", "inches")) > 0.06
+  if (any(keep)) arrows(x[keep], lo[keep], x[keep], hi[keep], angle = 90, code = 3, length = .035, col = col)
+}
+```
+
+## Asymptotic efficiency bounds
+
+Upper bounds on the harmonic-mean efficiency factor of large biregular designs.
+The trace and rank bounds come from the arithmetic-harmonic mean inequality for
+the design and for its dual; the tree bound is the sharp limit, computed from
+the return probabilities of the walk on the infinite tree.
+
+```{r efficiency}
+efficiency <- do.call(rbind, lapply(list(c(2, 3), c(2, 4), c(3, 4), c(4, 6), c(5, 5)), function(rm) {
+  r <- rm[1]; m <- rm[2]
+  data.frame(r = r, m = m, trace = 1 - 1 / m, rank = 1 / (1 - r / m + r^2 / (m * (r - 1))),
+             tree = 1 / sum(sparseIBD:::return_probs(r, m, T = 5000)))
+}))
+round(efficiency, 3)
+```
+
 ## Example designs
 
 Four designs of 12 treatments, each with two replicates. Designs (a) and (b) have
@@ -102,20 +127,19 @@ rownames(table2) <- NULL
 table2
 ```
 
-```{r equal-figure, fig.width = 6.3, fig.height = 4}
-cols <- c("#555555", "#225c86", "#a65b24")
+```{r equal-figure, fig.width = 6.3, fig.height = 3.7}
 par(mar = c(4, 4.5, .7, .7), mgp = c(2.4, .65, 0), las = 1)
 ns <- table2$N
 plot(NA, xlim = range(ns), ylim = range(c(equal$random_V, equal$planned_V, equal$bound_V, 2)), log = "x", xaxt = "n",
-     xlab = "Number of treatments", ylab = "Average variance of a difference")
+     xlab = "Number of treatments", ylab = expression("Average contrast variance / " * sigma^2))
 axis(1, at = ns, labels = ns)
 for (i in 1:2) {
   key <- c("random_V", "planned_V")[i]; z <- split(equal[[key]], equal$N)
   lines(ns, vapply(z, mean, 0), type = "b", pch = c(16, 15)[i], col = cols[i])
-  segments(ns, vapply(z, min, 0), ns, vapply(z, max, 0), col = cols[i])                # range over the designs
+  range_bars(ns, vapply(z, min, 0), vapply(z, max, 0), cols[i])
 }
 lines(ns, table2$bound_V, col = cols[3], lty = 2, lwd = 1.4); abline(h = 2, lty = 3)
-legend("bottomright", c("Random design", "Planned design", "Lower bound", "Tree limit"),
+legend("bottomright", c("Random design", "Planned design", "Finite lower bound", "Tree limit"),
        col = c(cols, "black"), lty = c(1, 1, 2, 3), pch = c(16, 15, NA, NA), bty = "n", cex = .79)
 ```
 
@@ -233,25 +257,93 @@ chains <- saved$chains
 ```
 
 ```{r chains-table}
+stopifnot(all(chains$V[chains$rho == 0] >= chains$chain_bound_V[chains$rho == 0]))   # the chain bound holds
 do.call(rbind, lapply(split(chains, list(chains$chains, chains$rho), drop = TRUE), function(z) data.frame(
   chains = z$chains[1], longest = z$longest[1], rho = z$rho[1], cores = nrow(z), mean_V = mean(z$V),
   min_V = min(z$V), max_V = max(z$V), chain_bound_V = z$chain_bound_V[1])))
 ```
 
-```{r chains-figure, fig.width = 6.1, fig.height = 4}
+```{r chains-figure, fig.width = 6.1, fig.height = 3.7}
 par(mar = c(4, 4.5, .7, .7), mgp = c(2.4, .65, 0), las = 1)
 plot(NA, xlim = range(chains$longest), ylim = range(c(chains$V, chains$chain_bound_V)), log = "xy",
-     xlab = "Treatments in the longest chain", ylab = "Average variance of a difference")
-cols <- c("#555555", "#225c86", "#a65b24")
+     xlab = "Maximum chain length (edges)", ylab = expression("Average contrast variance / " * sigma^2))
 for (i in 1:3) {
   z <- chains[chains$rho == c(0, 0.5, 2)[i], ]; v <- split(z$V, z$longest); len <- as.numeric(names(v))
   lines(len, vapply(v, mean, 0), type = "b", col = cols[i], pch = 16, lwd = 1.4)
-  segments(len, vapply(v, min, 0), len, vapply(v, max, 0), col = cols[i])              # range over the cores
+  range_bars(len, vapply(v, min, 0), vapply(v, max, 0), cols[i])
 }
 z <- unique(chains[chains$rho == 0, c("longest", "chain_bound_V")]); z <- z[order(z$longest), ]
 lines(z$longest, z$chain_bound_V, lty = 2)
-legend("topleft", c("fixed", "rho = 0.5", "rho = 2", "Chain bound (fixed)"), col = c(cols, "black"),
+legend("topleft", c("rho = 0", "rho = 0.5", "rho = 2", "Fixed-effects chain bound"), col = c(cols, "black"),
        lty = c(1, 1, 1, 2), pch = c(16, 16, 16, NA), bty = "n", cex = .79)
+```
+
+## Switching between same-size and mixed-size assignments
+
+A base design with blocks of sizes three and four, 73 treatments with two
+replicates and no cycle of fewer than six steps in its block graph, is
+enlarged by cyclic lifts to 292, 1168, 4672 and 18688 treatments. In each, one
+switch replaces two treatments joining blocks of equal size by two joining
+blocks of different sizes. The change in the criterion is computed exactly from a
+rank-two update, over a grid of block-variance ratios around the predicted
+transition, and the crossing is located.
+
+```{r switch, eval = full}
+base <- sparseIBD:::load_base()
+deg <- tabulate(c(base$E), max(base$E)); a <- deg[base$sw[1]]; b <- deg[base$sw[3]]
+stopifnot(igraph::girth(igraph::graph_from_edgelist(base$E, directed = FALSE))$girth >= 6)
+t_grid <- exp(seq(log(0.25), log(4), length.out = 61))
+cases <- expand.grid(zeta = c(0, 1), k = c(1, 4, 16, 64, 256))
+switch_runs <- future.apply::future_lapply(seq_len(nrow(cases)), function(g) {
+  k <- cases$k[g]; zeta <- cases$zeta[g]; h <- 2 + zeta
+  G <- sparseIBD:::cyclic_lift(base$E, k, base$twist); N <- nrow(G); Gp <- sparseIBD:::apply_switch(G, base$sw)
+  sparseIBD:::assert_graph(G, rep(deg, k)); sparseIBD:::assert_graph(Gp, rep(deg, k))   # degrees, simple, connected
+  for (pair in list(base$sw[c(1, 4)], base$sw[c(3, 2)])) {           # no new cycle shorter than six
+    ix <- which((Gp[, 1] == pair[1] & Gp[, 2] == pair[2]) | (Gp[, 1] == pair[2] & Gp[, 2] == pair[1]))
+    g <- igraph::graph_from_edgelist(Gp[-ix, , drop = FALSE], directed = FALSE)
+    stopifnot(length(ix) == 1, igraph::distances(g, v = pair[1], to = pair[2]) >= 5)
+  }
+  crit <- if (zeta == 0) (N * (a + b - 3) / 8)^(1 / 3) else sqrt(N * (h - 1) * (h - 2)) / h
+  delta <- function(t) sparseIBD:::switch_delta(G, base$sw, t * crit, zeta)
+  root <- uniroot(delta, c(0.5, 2), tol = 1e-10)$root
+  dq <- vapply(t_grid, delta, 0)
+  curve <- data.frame(N = N, zeta = zeta, t = t_grid, rho = t_grid * crit, delta_Q = dq,
+                      scaled = dq * N * h^3 * (t_grid * crit)^2 / (2 * (a - b)^2),
+                      predicted_crossing = crit, exact_crossing = root * crit)
+  size <- if (k == 64) do.call(rbind, lapply(c(0.9, 1, 1.1), function(t) {
+    q <- sparseIBD:::dual_Q(G, t * crit, zeta)
+    data.frame(N = N, zeta = zeta, t = t, Q = q, delta_Q = delta(t), relative = delta(t) / q)
+  }))
+  list(curve = curve, size = size)
+}, future.seed = TRUE)
+switching <- do.call(rbind, lapply(switch_runs, `[[`, "curve"))
+switch_size <- do.call(rbind, lapply(switch_runs, `[[`, "size"))
+```
+
+```{r switch-saved, include = FALSE, eval = !full}
+switching <- saved$switching; switch_size <- saved$switch_size
+```
+
+```{r switch-table}
+unique(switching[, c("N", "zeta", "predicted_crossing", "exact_crossing")])
+switch_size
+```
+
+```{r switch-figure, fig.width = 6.8, fig.height = 3.3}
+par(mfrow = c(1, 2), mar = c(4, 4, .9, .5), mgp = c(2.4, .65, 0), las = 1)
+ns <- sort(unique(switching$N)); pick <- ns[c(1, ceiling(length(ns) / 2), length(ns))]
+for (zeta in c(0, 1)) {
+  plot(NA, xlim = c(.5, 3), ylim = c(-4, 1.1), log = "x", xaxt = "n", xlab = expression(rho / rho[N]^"*"),
+       ylab = if (zeta == 0) "Scaled criterion change" else "", main = bquote(zeta == .(zeta)), cex.main = .95)
+  axis(1, at = c(.5, 1, 2, 3), labels = c(.5, 1, 2, 3)); abline(h = 0, col = "grey65"); abline(v = 1, col = "grey65", lty = 3)
+  for (i in seq_along(pick)) {
+    z <- switching[switching$zeta == zeta & switching$N == pick[i], ]
+    lines(z$t, z$scaled, col = cols[i], lwd = 1.5)
+  }
+  curve(1 - x^(-(if (zeta == 0) 3 else 2)), from = .5, to = 3, add = TRUE, lty = 2, n = 400)
+  if (zeta == 1) legend("bottomright", c(paste("N =", pick), "Leading term"), col = c(cols, "black"),
+                        lty = c(1, 1, 1, 2), bty = "n", cex = .7)
+}
 ```
 
 ## Mixing block sizes
@@ -323,7 +415,8 @@ stopifnot(all(exact$bound_V <= exact$optimum_V + 1e-10), all(exact$planned_V >= 
 ```
 
 ```{r save, include = FALSE, eval = full && nzchar(Sys.getenv("SPARSEIBD_PAPER_SAVE"))}
-saveRDS(list(equal = equal, unequal = unequal, placement = placement, chains = chains, mixing = mixing),
+saveRDS(list(equal = equal, unequal = unequal, placement = placement, chains = chains, mixing = mixing,
+             switching = switching, switch_size = switch_size),
         Sys.getenv("SPARSEIBD_PAPER_SAVE"))
 ```
 
